@@ -5,7 +5,7 @@ from unittest.mock import ANY
 
 from piqtec import CalendarLevel, CalendarState, IQtecConnectionError
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.iqtec.const import (
     CONF_CORRECTION_TIMEOUT,
@@ -20,13 +20,23 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 
+from . import entity_id
+
 ENTRY_DATA = {
     CONF_HOST: "iqtec.home",
     CONF_COVER_USE_SHORT_TILT: False,
     CONF_CORRECTION_TIMEOUT: 24,
 }
 
-ENTITY = "sensor.calendar_0"
+
+def calendar_sensor(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    """The sensor carrying the schedule of the one calendar."""
+    return entity_id(hass, "sensor", entry, "_CALENDAR_00")
+
+
+def schedule_calendar(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    """The calendar entity projecting the same schedule onto dates."""
+    return entity_id(hass, "calendar", entry, "_CALENDAR_00-schedule")
 
 
 async def setup_entry(hass: HomeAssistant) -> MockConfigEntry:
@@ -39,9 +49,9 @@ async def setup_entry(hass: HomeAssistant) -> MockConfigEntry:
 
 async def test_calendar_entity_exposes_the_schedule(hass: HomeAssistant, mock_controller) -> None:
     """The name is the state and the transitions ride in attributes."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
-    state = hass.states.get(ENTITY)
+    state = hass.states.get(calendar_sensor(hass, entry))
     assert state is not None
     assert state.state == "GeneralProfile"
     assert state.attributes["calendar_type"] == "TEMPERATURE"
@@ -56,13 +66,13 @@ async def test_calendar_entity_exposes_the_schedule(hass: HomeAssistant, mock_co
 
 async def test_set_calendar_writes_transitions(hass: HomeAssistant, mock_controller) -> None:
     """An edited schedule reaches the controller as a full calendar."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
     days = [{"transitions": [[0, 1], [80, 2], [250, 0]], "as_monday": False} for _ in range(8)]
     await hass.services.async_call(
         DOMAIN,
         SERVICE_SET_CALENDAR,
-        {"calendar_id": ENTITY, "name": "Weekdays", "days": days},
+        {"calendar_id": calendar_sensor(hass, entry), "name": "Weekdays", "days": days},
         blocking=True,
     )
 
@@ -76,10 +86,10 @@ async def test_set_calendar_writes_transitions(hass: HomeAssistant, mock_control
 
 async def test_set_calendar_keeps_untouched_fields(hass: HomeAssistant, mock_controller) -> None:
     """Omitted fields keep their current value."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
     await hass.services.async_call(
-        DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": ENTITY, "name": "Renamed"}, blocking=True
+        DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": calendar_sensor(hass, entry), "name": "Renamed"}, blocking=True
     )
 
     written = mock_controller.write_calendar.call_args.args[1]
@@ -89,12 +99,12 @@ async def test_set_calendar_keeps_untouched_fields(hass: HomeAssistant, mock_con
 
 async def test_set_calendar_updates_setpoints(hass: HomeAssistant, mock_controller) -> None:
     """Setpoints can be written on their own."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
     await hass.services.async_call(
         DOMAIN,
         SERVICE_SET_CALENDAR,
-        {"calendar_id": ENTITY, "temperatures": [15, 18, 21, 27, 25, 22]},
+        {"calendar_id": calendar_sensor(hass, entry), "temperatures": [15, 18, 21, 27, 25, 22]},
         blocking=True,
     )
 
@@ -105,11 +115,13 @@ async def test_set_calendar_updates_setpoints(hass: HomeAssistant, mock_controll
 async def test_set_calendar_gives_a_blank_calendar_its_days(hass: HomeAssistant, mock_controller, calendars) -> None:
     """A calendar the controller reads back empty has no days to inherit from, yet can be written."""
     calendars["_CALENDAR_00"] = CalendarState(name="Blank", temperatures=[14.0, 17.0, 20.0, 27.0, 25.0, 22.0])
-    await setup_entry(hass)
-    assert hass.states.get(ENTITY).attributes["days"] == []
+    entry = await setup_entry(hass)
+    assert hass.states.get(calendar_sensor(hass, entry)).attributes["days"] == []
 
     days = [{"transitions": [[0, 1], [80, 2]]} for _ in range(8)]
-    await hass.services.async_call(DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": ENTITY, "days": days}, blocking=True)
+    await hass.services.async_call(
+        DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": calendar_sensor(hass, entry), "days": days}, blocking=True
+    )
 
     written = mock_controller.write_calendar.call_args.args[1]
     assert len(written.days) == 8
@@ -120,12 +132,12 @@ async def test_set_calendar_rejects_a_schedule_the_controller_would_refuse(
     hass: HomeAssistant, mock_controller
 ) -> None:
     """A day that does not start at midnight is refused before any write."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
     days = [{"transitions": [[10, 1], [80, 2]]} for _ in range(8)]
     with pytest.raises(ServiceValidationError, match="midnight"):
         await hass.services.async_call(
-            DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": ENTITY, "days": days}, blocking=True
+            DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": calendar_sensor(hass, entry), "days": days}, blocking=True
         )
 
     mock_controller.write_calendar.assert_not_called()
@@ -143,39 +155,37 @@ async def test_set_calendar_rejects_an_unknown_entity(hass: HomeAssistant, mock_
 
 async def test_set_calendar_surfaces_a_controller_failure(hass: HomeAssistant, mock_controller) -> None:
     """A write that cannot reach the controller raises, rather than passing silently."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
     mock_controller.write_calendar.side_effect = IQtecConnectionError("boom")
 
     with pytest.raises(HomeAssistantError, match="Could not save"):
         await hass.services.async_call(
-            DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": ENTITY, "name": "Nope"}, blocking=True
+            DOMAIN, SERVICE_SET_CALENDAR, {"calendar_id": calendar_sensor(hass, entry), "name": "Nope"}, blocking=True
         )
 
 
 async def test_level_names_are_published(hass: HomeAssistant, mock_controller) -> None:
     """The card labels its lanes from the entity."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
-    names = hass.states.get(ENTITY).attributes["level_names"]
+    names = hass.states.get(calendar_sensor(hass, entry)).attributes["level_names"]
     assert names == [level.name.title() for level in CalendarLevel]
-
-
-CALENDAR_ENTITY = "calendar.generalprofile"
 
 
 async def test_schedule_calendar_lists_periods(hass: HomeAssistant, mock_controller) -> None:
     """The weekly schedule is projected onto dated events."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
+    calendar = schedule_calendar(hass, entry)
 
     start = dt_util.start_of_local_day(datetime(2026, 9, 14))  # a Monday
     events = await hass.services.async_call(
         "calendar",
         "get_events",
-        {"entity_id": CALENDAR_ENTITY, "start_date_time": start, "end_date_time": start + timedelta(days=1)},
+        {"entity_id": calendar, "start_date_time": start, "end_date_time": start + timedelta(days=1)},
         blocking=True,
         return_response=True,
     )
-    listed = events[CALENDAR_ENTITY]["events"]
+    listed = events[calendar]["events"]
     assert listed, "a day must produce events"
     # Contiguous: the controller is always at some level.
     assert all(a["end"] == b["start"] for a, b in zip(listed, listed[1:], strict=False))
@@ -185,9 +195,9 @@ async def test_schedule_calendar_lists_periods(hass: HomeAssistant, mock_control
 
 async def test_schedule_calendar_has_a_current_event(hass: HomeAssistant, mock_controller) -> None:
     """The entity always has a period in force, so its state stays on."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
-    state = hass.states.get(CALENDAR_ENTITY)
+    state = hass.states.get(schedule_calendar(hass, entry))
     assert state is not None
     assert state.state == "on"
     assert state.attributes["message"]
@@ -195,17 +205,17 @@ async def test_schedule_calendar_has_a_current_event(hass: HomeAssistant, mock_c
 
 async def test_schedule_calendar_is_read_only(hass: HomeAssistant, mock_controller) -> None:
     """Creating events is not offered; editing goes through set_calendar."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
-    state = hass.states.get(CALENDAR_ENTITY)
+    state = hass.states.get(schedule_calendar(hass, entry))
     assert not state.attributes.get("supported_features")
 
 
 async def test_display_type_defaults_to_the_controller(hass: HomeAssistant, mock_controller) -> None:
     """Without an override, a calendar is shown as the controller types it."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
 
-    attributes = hass.states.get(ENTITY).attributes
+    attributes = hass.states.get(calendar_sensor(hass, entry)).attributes
     assert attributes["calendar_type"] == "TEMPERATURE"
     assert attributes["display_type"] == "TEMPERATURE"
     assert attributes["levels"] == 3
@@ -224,7 +234,7 @@ async def test_display_type_override_changes_levels_and_names(hass: HomeAssistan
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    attributes = hass.states.get(ENTITY).attributes
+    attributes = hass.states.get(calendar_sensor(hass, entry)).attributes
     # What the controller says is kept; what it is shown as is the override.
     assert attributes["calendar_type"] == "TEMPERATURE"
     assert attributes["display_type"] == "ON_OFF"
@@ -232,7 +242,7 @@ async def test_display_type_override_changes_levels_and_names(hass: HomeAssistan
     assert attributes["level_names"] == ["Off", "Off", "On"]
 
     # The calendar entity follows the override too.
-    calendar = hass.states.get(CALENDAR_ENTITY)
+    calendar = hass.states.get(schedule_calendar(hass, entry))
     assert calendar.attributes["message"] in ("On", "Off")
 
 
@@ -248,7 +258,7 @@ async def test_unknown_display_type_falls_back(hass: HomeAssistant, mock_control
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert hass.states.get(ENTITY).attributes["display_type"] == "TEMPERATURE"
+    assert hass.states.get(calendar_sensor(hass, entry)).attributes["display_type"] == "TEMPERATURE"
 
 
 async def test_options_flow_offers_every_calendar(hass: HomeAssistant, mock_controller) -> None:
@@ -265,4 +275,4 @@ async def test_options_flow_offers_every_calendar(hass: HomeAssistant, mock_cont
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_DISPLAY_TYPES] == {"_CALENDAR_00": "ON_OFF"}
     # Changing the options reloads the entry, so entities pick the change up.
-    assert hass.states.get(ENTITY).attributes["display_type"] == "ON_OFF"
+    assert hass.states.get(calendar_sensor(hass, entry)).attributes["display_type"] == "ON_OFF"

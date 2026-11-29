@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from piqtec import IQtecConnectionError
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.iqtec.const import (
     BURST_AFTER_COMMAND,
@@ -25,6 +25,8 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from . import entity_id
+
 # Addresses of the fake controller in conftest.py.
 SYSTEM_ADDRESS = "1/1/"
 ROOM_ADDRESS = "1/3/"
@@ -34,9 +36,6 @@ METEO_ADDRESS = "1/8/"
 PUMP_OUT_ADDRESS = "1/7/0"
 SUNBLIND_POSITION_ADDRESS = "1/4/1"
 SUNBLIND_OUT_DN_ADDRESS = "1/4/6"
-
-CLIMATE = "climate.obyvak"
-COVER = "cover.okno"
 
 # Long enough to reach the next poll of a burst, too short to reach a regular one.
 BURST_TICK = BURST_INTERVAL + 1
@@ -66,10 +65,18 @@ async def poll(hass: HomeAssistant, seconds: int = DEFAULT_SCAN_INTERVAL + 1) ->
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
+def climate_entity(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    """The one room."""
+    return entity_id(hass, "climate", entry, "R1")
+
+
+def cover_entity(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    """The room's one blind."""
+    return entity_id(hass, "cover", entry, "R1_SUNBLIND_1")
+
+
 def stats_entity(hass: HomeAssistant, entry: MockConfigEntry, key: str) -> str:
-    entity_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}-stats-{key}")
-    assert entity_id, f"no {key} sensor"
-    return entity_id
+    return entity_id(hass, "sensor", entry, f"stats-{key}")
 
 
 async def test_first_poll_reads_the_whole_controller(hass: HomeAssistant, mock_controller) -> None:
@@ -82,7 +89,7 @@ async def test_first_poll_reads_the_whole_controller(hass: HomeAssistant, mock_c
 
 async def test_later_polls_read_only_what_enabled_entities_need(hass: HomeAssistant, mock_controller) -> None:
     """Disabled variables cost the controller nothing."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
     await poll(hass)
 
     paths = mock_controller.last_paths
@@ -96,8 +103,8 @@ async def test_later_polls_read_only_what_enabled_entities_need(hass: HomeAssist
     assert not any(path.startswith(METEO_ADDRESS) for path in paths)
 
     # And the reduced poll still feeds the entities.
-    assert hass.states.get("climate.obyvak").attributes["current_temperature"] == 21.0
-    assert hass.states.get("cover.okno").state == "open"
+    assert hass.states.get(climate_entity(hass, entry)).attributes["current_temperature"] == 21.0
+    assert hass.states.get(cover_entity(hass, entry)).state == "open"
 
 
 async def test_enabling_an_entity_adds_its_variable_to_the_poll(hass: HomeAssistant, mock_controller) -> None:
@@ -162,6 +169,7 @@ async def test_calendar_and_update_polls_do_not_overlap(hass: HomeAssistant, moc
 async def test_read_failures_are_counted_and_reported(hass: HomeAssistant, mock_controller) -> None:
     """The monitor sensors keep counting while the controller is unreachable."""
     entry = await setup_entry(hass)
+    climate = climate_entity(hass, entry)
     failed = stats_entity(hass, entry, "failed_polls")
     last_error = stats_entity(hass, entry, "last_error")
     assert hass.states.get(failed).state == "0"
@@ -170,7 +178,7 @@ async def test_read_failures_are_counted_and_reported(hass: HomeAssistant, mock_
     mock_controller.fail_with = IQtecConnectionError("Cannot reach iqtec.home: timed out")
     await poll(hass)
 
-    assert hass.states.get("climate.obyvak").state == STATE_UNAVAILABLE
+    assert hass.states.get(climate).state == STATE_UNAVAILABLE
     assert hass.states.get(failed).state == "1"
     assert hass.states.get(failed).attributes["consecutive_failures"] == 1
     assert "timed out" in hass.states.get(last_error).state
@@ -183,7 +191,7 @@ async def test_read_failures_are_counted_and_reported(hass: HomeAssistant, mock_
 
     mock_controller.fail_with = None
     await poll(hass)
-    assert hass.states.get("climate.obyvak").state != STATE_UNAVAILABLE
+    assert hass.states.get(climate).state != STATE_UNAVAILABLE
     assert hass.states.get(failed).state == "2"
     assert hass.states.get(failed).attributes["consecutive_failures"] == 0
 
@@ -263,7 +271,10 @@ async def test_a_command_is_followed_by_a_burst_of_quick_polls(hass: HomeAssista
     assert len(mock_controller.requests) == idle
 
     await hass.services.async_call(
-        CLIMATE_DOMAIN, SERVICE_SET_HVAC_MODE, {ATTR_ENTITY_ID: CLIMATE, ATTR_HVAC_MODE: HVACMode.OFF}, blocking=True
+        CLIMATE_DOMAIN,
+        SERVICE_SET_HVAC_MODE,
+        {ATTR_ENTITY_ID: climate_entity(hass, entry), ATTR_HVAC_MODE: HVACMode.OFF},
+        blocking=True,
     )
     await hass.async_block_till_done()
     # The command itself and the read that follows it straight away.
@@ -292,13 +303,14 @@ async def test_a_failed_poll_ends_the_burst(hass: HomeAssistant, mock_controller
     """An unreachable controller is not asked more often for it."""
     entry = await setup_entry(hass)
     coordinator = entry.runtime_data.coordinator
-    await hass.services.async_call(COVER_DOMAIN, SERVICE_CLOSE_COVER, {ATTR_ENTITY_ID: COVER}, blocking=True)
+    cover = cover_entity(hass, entry)
+    await hass.services.async_call(COVER_DOMAIN, SERVICE_CLOSE_COVER, {ATTR_ENTITY_ID: cover}, blocking=True)
     assert coordinator.update_interval == timedelta(seconds=BURST_INTERVAL)
 
     mock_controller.fail_with = IQtecConnectionError("Cannot reach iqtec.home: timed out")
     await poll(hass, seconds=BURST_TICK)
 
-    assert hass.states.get(COVER).state == STATE_UNAVAILABLE
+    assert hass.states.get(cover).state == STATE_UNAVAILABLE
     assert coordinator.burst_polls_left == 0
     assert coordinator.update_interval == timedelta(seconds=DEFAULT_SCAN_INTERVAL)
 
@@ -307,8 +319,9 @@ async def test_a_moving_cover_keeps_the_burst_going(hass: HomeAssistant, mock_co
     """The quick polls last as long as the blind moves, and a little beyond."""
     entry = await setup_entry(hass)
     coordinator = entry.runtime_data.coordinator
+    cover = cover_entity(hass, entry)
 
-    await hass.services.async_call(COVER_DOMAIN, SERVICE_CLOSE_COVER, {ATTR_ENTITY_ID: COVER}, blocking=True)
+    await hass.services.async_call(COVER_DOMAIN, SERVICE_CLOSE_COVER, {ATTR_ENTITY_ID: cover}, blocking=True)
     # The motor runs for longer than the command's own burst would cover.
     mock_controller.values[SUNBLIND_OUT_DN_ADDRESS] = "1"
     for step in range(1, QUICK_POLLS + 4):
@@ -316,13 +329,13 @@ async def test_a_moving_cover_keeps_the_burst_going(hass: HomeAssistant, mock_co
         before = len(mock_controller.requests)
         await poll(hass, seconds=BURST_TICK)
         assert len(mock_controller.requests) == before + 1, f"no quick poll while moving, step {step}"
-        assert hass.states.get(COVER).state == "closing"
+        assert hass.states.get(cover).state == "closing"
 
     # The blind stops: the quick polls run on for a moment, then the regular pace returns.
     mock_controller.values[SUNBLIND_OUT_DN_ADDRESS] = "0"
     mock_controller.values[SUNBLIND_POSITION_ADDRESS] = "1000"
     await poll(hass, seconds=BURST_TICK)
-    assert hass.states.get(COVER).state == "closed"
+    assert hass.states.get(cover).state == "closed"
     for _ in range(BURST_WHILE_MOVING // BURST_INTERVAL):
         await poll(hass, seconds=BURST_TICK)
     assert coordinator.update_interval == timedelta(seconds=DEFAULT_SCAN_INTERVAL)
@@ -337,8 +350,9 @@ async def test_a_cover_without_motor_outputs_is_judged_by_its_position(hass: Hom
     del sunblind.apis["out_up_1"], sunblind.apis["out_dn_1"]
     entry = await setup_entry(hass)
     coordinator = entry.runtime_data.coordinator
+    cover = cover_entity(hass, entry)
 
-    await hass.services.async_call(COVER_DOMAIN, SERVICE_CLOSE_COVER, {ATTR_ENTITY_ID: COVER}, blocking=True)
+    await hass.services.async_call(COVER_DOMAIN, SERVICE_CLOSE_COVER, {ATTR_ENTITY_ID: cover}, blocking=True)
     for step in range(1, QUICK_POLLS + 4):
         mock_controller.values[SUNBLIND_POSITION_ADDRESS] = str(100 * step)
         before = len(mock_controller.requests)
@@ -346,6 +360,6 @@ async def test_a_cover_without_motor_outputs_is_judged_by_its_position(hass: Hom
         assert len(mock_controller.requests) == before + 1, f"no quick poll while moving, step {step}"
 
     # Without the outputs Home Assistant never sees it closing, only the position on its way.
-    assert hass.states.get(COVER).state == "open"
-    assert hass.states.get(COVER).attributes["current_position"] == 100 - 10 * (QUICK_POLLS + 3)
+    assert hass.states.get(cover).state == "open"
+    assert hass.states.get(cover).attributes["current_position"] == 100 - 10 * (QUICK_POLLS + 3)
     assert coordinator.burst_polls_left == BURST_WHILE_MOVING // BURST_INTERVAL

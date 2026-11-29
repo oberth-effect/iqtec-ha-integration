@@ -3,13 +3,15 @@
 from unittest.mock import patch
 
 from piqtec import IQtecConnectionError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.iqtec.const import CONF_CORRECTION_TIMEOUT, CONF_COVER_USE_SHORT_TILT, DOMAIN
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+from . import entity_id
 
 ENTRY_DATA = {
     CONF_HOST: "iqtec.home",
@@ -82,8 +84,8 @@ async def test_device_identifiers_are_migrated(hass: HomeAssistant, mock_control
     assert registry.async_get(stats.id).identifiers == {(DOMAIN, entry.entry_id)}
     # The room and its cover land on the migrated device rather than on a new one.
     entities = er.async_get(hass)
-    assert entities.async_get("climate.obyvak").device_id == old.id
-    assert entities.async_get("cover.okno").device_id == old.id
+    assert entities.async_get(entity_id(hass, "climate", entry, "R1")).device_id == old.id
+    assert entities.async_get(entity_id(hass, "cover", entry, "R1_SUNBLIND_1")).device_id == old.id
 
 
 async def test_two_controllers_keep_their_devices_apart(hass: HomeAssistant, mock_controller) -> None:
@@ -98,9 +100,12 @@ async def test_two_controllers_keep_their_devices_apart(hass: HomeAssistant, moc
     await hass.async_block_till_done()
 
     registry = dr.async_get(hass)
-    devices = [registry.async_get_device(identifiers={(DOMAIN, f"{entry.entry_id}-R1")}) for entry in (home, cottage)]
+    devices = [
+        registry.async_get_device_by_identifier((DOMAIN, f"{entry.entry_id}-R1"), entry.entry_id)
+        for entry in (home, cottage)
+    ]
     assert all(devices)
     assert devices[0].id != devices[1].id
-    assert devices[0].config_entries == {home.entry_id}
-    assert devices[1].config_entries == {cottage.entry_id}
-    assert registry.async_get_device(identifiers={(DOMAIN, "R1")}) is None
+    assert devices[0].config_entry_id == home.entry_id
+    assert devices[1].config_entry_id == cottage.entry_id
+    assert registry.async_get_devices(identifiers={(DOMAIN, "R1")}) == []

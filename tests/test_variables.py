@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.iqtec.const import (
     CONF_CORRECTION_TIMEOUT,
