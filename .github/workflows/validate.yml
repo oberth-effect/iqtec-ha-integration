@@ -1,5 +1,11 @@
 name: Validate
-on: [ push, pull_request ]
+on:
+  push:
+  pull_request:
+  schedule:
+    # Mondays. The tests follow the newest stable Home Assistant, so a release
+    # that breaks the integration shows up here without a commit.
+    - cron: "23 5 * * 1"
 jobs:
   hassfest:
     runs-on: ubuntu-latest
@@ -27,8 +33,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          # What the Home Assistant release pinned in requirements-test.txt
-          # runs on; pytest-homeassistant refuses anything older.
+          # What the newest Home Assistant runs on. pip only offers the
+          # pytest-homeassistant releases this Python can install.
           python-version: "3.14"
       - run: pip install -r requirements-test.txt
+      - name: Check that pip chose the newest stable Home Assistant
+        # pytest-homeassistant is versioned like the Home Assistant it brings.
+        # Once Home Assistant needs a newer Python than the one above, pip
+        # quietly installs an older release; fail instead of testing that.
+        run: |
+          newest=$(curl -fsS https://pypi.org/pypi/pytest-homeassistant/json | python -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])')
+          installed=$(python -c 'from importlib.metadata import version; print(version("pytest-homeassistant"))')
+          echo "installed $installed, newest stable $newest"
+          test "$installed" = "$newest"
       - run: pytest
