@@ -2,7 +2,7 @@
 
 from piqtec import CalendarState, CalendarType, IQtecConnectionError
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.iqtec.climate import PRESET_ANTIFREEZE, IqTecClimate
 from custom_components.iqtec.const import CONF_CORRECTION_TIMEOUT, CONF_COVER_USE_SHORT_TILT, CONF_DISPLAY_TYPES, DOMAIN
@@ -21,6 +21,8 @@ from homeassistant.components.cover import DOMAIN as COVER_DOMAIN, SERVICE_OPEN_
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+
+from . import entity_id
 
 # Addresses of the fake controller in conftest.py.
 ROOM_MODE_ADDRESS = "1/3/3"
@@ -217,11 +219,12 @@ async def test_off_is_a_single_write(hass: HomeAssistant, mock_controller) -> No
 
 async def test_a_controller_failure_is_reported_as_such(hass: HomeAssistant, mock_controller) -> None:
     """An unreachable controller surfaces as a Home Assistant error carrying piqtec's message."""
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
+    cover = entity_id(hass, "cover", entry, "R1_SUNBLIND_1")
     mock_controller.fail_with = IQtecConnectionError("Cannot reach iqtec.home: timed out")
 
     with pytest.raises(HomeAssistantError, match="timed out") as raised:
-        await hass.services.async_call(COVER_DOMAIN, SERVICE_OPEN_COVER, {ATTR_ENTITY_ID: "cover.okno"}, blocking=True)
+        await hass.services.async_call(COVER_DOMAIN, SERVICE_OPEN_COVER, {ATTR_ENTITY_ID: cover}, blocking=True)
     # The controller, not the caller, is at fault.
     assert not isinstance(raised.value, ServiceValidationError)
 

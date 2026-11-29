@@ -191,6 +191,12 @@ piqtec minor release.
 
 ## Development
 
+The tests run on Home Assistant's own test package,
+[`pytest-homeassistant`](https://pypi.org/project/pytest-homeassistant/), whose
+version is the Home Assistant release it brings along. `requirements-test.txt`
+pins it, so the pin decides which Home Assistant the tests run against, and that
+release decides the Python version (3.14 at the moment):
+
 ```shell
 pip install -r requirements-test.txt
 pytest
